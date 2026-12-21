@@ -1,0 +1,214 @@
+//! `oxer <checkout> <prompt>`: run the native agent loop on a checkout.
+//! Progress goes to stderr, then one JSON line with the run's cost and time;
+//! the final answer goes to stdout.
+//!
+//! `oxer login` signs in with ChatGPT, so runs use that plan. A set
+//! OPENAI_API_KEY comes first.
+mod login;
+mod sandbox;
+
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use oxer::{Model, Reporter, Usage};
+use serde_json::json;
+
+#[derive(Default)]
+struct Stderr {
+    usage: Mutex<Usage>,
+    calls: AtomicUsize,
+}
+
+impl Reporter for Stderr {
+    async fn log(&self, lines: &[String]) {
+        for line in lines {
+            eprintln!("{line}");
+        }
+    }
+
+    async fn usage(&self, usage: &Usage) {
+        self.usage.lock().unwrap().record(usage);
+        self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn unauthorized(&self) {
+        eprintln!("oxer: OpenAI refused the API key or sign-in");
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("oxer: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+const RESPONSES: &str = "https://api.openai.com/v1/responses";
+
+async fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let login = login::Login::new()?;
+    let (dir, prompt) = match args.as_slice() {
+        [command] if command == "login" => return sign_in(&login).await,
+        [command] if command == "logout" => return login.logout().await,
+        [dir, prompt] => (dir, prompt),
+        _ => {
+            return Err("usage: oxer <checkout> <prompt> | login | logout  \
+                (env: OXER_MODEL, OPENAI_API_KEY unless signed in)"
+                .into());
+        }
+    };
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{dir}: {e}"))?;
+    // The model's commands can read the whole checkout.
+    if login.signed_in()? && std::fs::canonicalize(login.dir()).is_ok_and(|d| d.starts_with(&dir)) {
+        return Err(format!(
+            "the checkout contains your sign-in ({}); pick a smaller one",
+            login.dir().display()
+        ));
+    }
+    let name = env("OXER_MODEL")?;
+    let model = if let Ok(key) = env("OPENAI_API_KEY") {
+        Model::new(name, key, RESPONSES.into())?
+    } else if login.signed_in()? {
+        eprintln!("oxer: using your ChatGPT plan");
+        let login = Arc::new(login);
+        let token = move || {
+            let login = login.clone();
+            async move { login.token().await }
+        };
+        Model::plan(name, token, RESPONSES.into())?
+    } else {
+        return Err("run `oxer login`, or set OPENAI_API_KEY".into());
+    };
+    let sandbox = sandbox::Confined::new(&dir)?;
+    let report = Stderr::default();
+    let start = Instant::now();
+    let result = oxer::run(&model, &sandbox, &report, &oxer::task_prompt(prompt)).await;
+    let usage = report.usage.lock().unwrap().clone();
+    eprintln!(
+        "{}",
+        json!({
+            "ok": result.is_ok(),
+            "model": model.name,
+            "model_calls": report.calls.load(Ordering::Relaxed),
+            "input_tokens": usage.input_tokens,
+            "cached_input_tokens": usage.cached_input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cost_usd": usage.cost_usd,
+            "wall_secs": start.elapsed().as_secs_f64(),
+        })
+    );
+    println!("{}", result?);
+    Ok(())
+}
+
+async fn sign_in(login: &login::Login) -> Result<(), String> {
+    login
+        .login(|url| {
+            eprintln!("Continue with ChatGPT in your browser. If it does not open, visit:\n{url}");
+            let open = if cfg!(target_os = "macos") {
+                "open"
+            } else {
+                "xdg-open"
+            };
+            let _ = std::process::Command::new(open).arg(url).spawn();
+        })
+        .await?;
+    eprintln!("Signed in. Runs now use your ChatGPT plan, unless OPENAI_API_KEY is set.");
+    eprintln!(
+        "Models for OXER_MODEL: {}",
+        login.models().await?.join(", ")
+    );
+    eprintln!("Usage: https://chatgpt.com/settings/usage");
+    Ok(())
+}
+
+fn env(name: &str) -> Result<String, String> {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or(format!("set {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+    use axum::{Json, routing::post};
+    use serde_json::Value;
+
+    struct Plain;
+
+    impl oxer::Sandbox for Plain {
+        fn command(&self, argv: &[String]) -> Result<tokio::process::Command, String> {
+            let mut cmd = tokio::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..]);
+            Ok(cmd)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_on_a_plan_streams_with_a_token_for_each_call() {
+        let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let seen = calls.clone();
+        let reply = move |headers: HeaderMap, Json(body): Json<Value>| async move {
+            let mut calls = seen.lock().unwrap();
+            assert_eq!(
+                headers["session_id"],
+                body["prompt_cache_key"].as_str().unwrap()
+            );
+            calls.push((headers["authorization"].to_str().unwrap().into(), body));
+            // The connection drops once.
+            if calls.len() == 2 {
+                return "data: {\"type\":\"response.created\"}\n\n".into();
+            }
+            let item = if calls.len() == 1 {
+                json!({"type":"function_call","id":"x","call_id":"c","namespace":"shell",
+                    "name":"bash","arguments":"{\"command\":\"echo hi\"}"})
+            } else {
+                json!({"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"done"}]})
+            };
+            let done = json!({"type":"response.output_item.done","item":item});
+            let end = json!({"type":"response.completed","response":{
+                "status":"completed","output":[],"usage":{"input_tokens":5}}});
+            format!("data: {done}\n\ndata: {end}\n\n")
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/responses", post(reply));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let asked = Arc::new(AtomicUsize::new(0));
+        let token = move || {
+            let n = asked.fetch_add(1, Ordering::Relaxed);
+            async move { Ok(format!("t{n}")) }
+        };
+        let model = Model::plan("m".into(), token, url).unwrap();
+        let report = Stderr::default();
+        let answer = oxer::run(&model, &Plain, &report, "task").await;
+        assert_eq!(answer.unwrap(), "done");
+        assert_eq!(report.usage.lock().unwrap().input_tokens, Some(10));
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!((&*calls[0].0, &*calls[1].0), ("Bearer t0", "Bearer t1"));
+        assert_eq!(calls[1].1, calls[2].1);
+        let body = &calls[1].1;
+        assert_eq!(body["prompt_cache_key"], calls[0].1["prompt_cache_key"]);
+        assert_eq!(
+            (&body["stream"], &body["store"]),
+            (&true.into(), &false.into())
+        );
+        assert_eq!(body["tools"][0]["type"], "namespace");
+        assert_eq!(body["tools"][0]["tools"][0]["name"], "bash");
+        assert_eq!(body["input"][1]["namespace"], "shell");
+        assert!(body["input"][2]["output"].as_str().unwrap().contains("hi"));
+    }
+}

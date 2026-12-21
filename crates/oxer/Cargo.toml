@@ -1,0 +1,20 @@
+[package]
+name = "oxer"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A small coding agent loop: one bash tool, run in a sandbox you provide"
+
+# The agent loop: a model drives one bash tool whose jobs run in a sandbox the
+# caller provides. No sessions or logins; the `oxer` command builds on it.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "io-util"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

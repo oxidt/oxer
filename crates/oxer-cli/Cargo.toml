@@ -1,0 +1,33 @@
+[package]
+name = "oxer-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+# Apache-2.0 covers src/seatbelt_base.sbpl, see NOTICE.
+license = "MIT AND Apache-2.0"
+repository.workspace = true
+description = "A small coding agent whose commands run offline in a sandbox"
+
+# `oxer <checkout> <prompt>`: the native agent loop on this machine, with
+# its shell confined by sandbox-exec (macOS) or bubblewrap (Linux).
+[[bin]]
+name = "oxer"
+path = "src/main.rs"
+
+[dependencies]
+oxer = { path = "../oxer" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
+# Sign in with ChatGPT.
+axum = { version = "0.8", default-features = false, features = ["http1", "query", "tokio"] }
+base64 = "0.22"
+jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["form", "json"] }
+jsonwebtoken = { version = "11", default-features = false, features = ["use_pem"] }

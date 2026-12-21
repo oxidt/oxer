@@ -1,0 +1,7 @@
+src/seatbelt_base.sbpl is copied from OpenAI Codex
+(https://github.com/openai/codex), licensed under the Apache License,
+Version 2.0. A copy of the license is in LICENSE-APACHE. The only change is
+the comment added at the top of the file.
+
+OpenAI Codex
+Copyright 2025 OpenAI
