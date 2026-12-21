@@ -62,10 +62,12 @@ impl Confined {
     fn env(&self, home: &Path, tmp: &Path) -> Vec<(&'static str, String)> {
         let s = |p: &Path| p.display().to_string();
         vec![
+            // Homebrew keeps rustup's cargo out of its own bin directory.
             (
                 "PATH",
                 format!(
-                    "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                    "{}:/opt/homebrew/bin:/opt/homebrew/opt/rustup/bin:/usr/local/bin:\
+                     /usr/local/opt/rustup/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                     s(&self.cargo_bin)
                 ),
             ),
