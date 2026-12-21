@@ -7,7 +7,8 @@
 //! `~/.cargo/bin`. The environment starts empty: the API key never reaches the
 //! shell. Cargo gets a private CARGO_HOME and works offline.
 //!
-//! macOS uses sandbox-exec, closed by default; Linux bubblewrap with an empty
+//! macOS uses sandbox-exec, closed by default, and also hides terminals, other
+//! programs' temp files and other volumes; Linux bubblewrap with an empty
 //! root and only system directories (bubblewrap needs unprivileged user
 //! namespaces).
 use std::path::{Path, PathBuf};
@@ -83,20 +84,47 @@ impl Confined {
     }
 }
 
-// Closed by default (Codex's base), then: read everything except your home,
-// write only the checkout and the private dirs. No network rule: denied.
+// Closed by default (Codex's base), then: read the system but not your home,
+// other users, other programs' temp files or other volumes; write only the
+// checkout and the private dirs. No network rule: denied.
+// Devices are closed too. A command that detaches from its terminal could
+// otherwise read what you type there; only terminals it opened itself are left.
 // In your home even metadata is hidden, except the checkout's ancestors, so
 // cargo and git see no `~/.cargo/config.toml` rather than an unreadable one.
 #[cfg(target_os = "macos")]
 const FILES: &str = r#"
 (allow file-read*)
-(deny file-read* (subpath (param "HOME")))
+(deny file-read*
+  (subpath (param "HOME"))
+  (subpath "/Users")
+  (subpath "/Volumes")
+  (subpath "/private/tmp")
+  (subpath "/private/var/folders"))
+(deny file-read-data file-ioctl (subpath "/dev"))
+(allow file-read-data
+  (literal "/dev")
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/random")
+  (literal "/dev/urandom")
+  (literal "/dev/dtracehelper")
+  (literal "/dev/ptmx")
+  (regex #"^/dev/fd/"))
+(allow file-ioctl (literal "/dev/ptmx") (literal "/dev/dtracehelper"))
+(allow file-read-data file-ioctl
+  (require-all
+    (regex #"^/dev/ttys[0-9]+")
+    (extension "com.apple.sandbox.pty")))
 (allow file-read*
   (subpath (param "CHECKOUT"))
   (subpath (param "PRIVATE"))
   (subpath (param "RUSTUP"))
   (subpath (param "CARGO_BIN")))
-(allow file-read-metadata (path-ancestors (param "CHECKOUT")))
+(allow file-read-metadata
+  (path-ancestors (param "CHECKOUT"))
+  (path-ancestors (param "PRIVATE"))
+  (path-ancestors (param "RUSTUP"))
+  (path-ancestors (param "CARGO_BIN")))
 (allow file-write* (subpath (param "CHECKOUT")) (subpath (param "PRIVATE")))
 (deny file-write* (subpath (param "GIT")))
 (allow file-write-data
@@ -195,6 +223,19 @@ mod tests {
         out.status.success()
     }
 
+    /// A new terminal and its path.
+    #[cfg(target_os = "macos")]
+    fn terminal() -> (std::os::fd::OwnedFd, String) {
+        use std::os::fd::FromRawFd;
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(master >= 0 && libc::grantpt(master) == 0 && libc::unlockpt(master) == 0);
+            let name = std::ffi::CStr::from_ptr(libc::ptsname(master));
+            let name = name.to_str().unwrap().to_owned();
+            (std::os::fd::OwnedFd::from_raw_fd(master), name)
+        }
+    }
+
     #[tokio::test]
     #[cfg_attr(target_os = "linux", ignore = "needs bubblewrap")]
     async fn commands_reach_only_the_checkout_and_private_dirs() {
@@ -224,6 +265,9 @@ mod tests {
             .await
         );
         assert!(!sh(&sandbox, &format!("cat {}", home.join("secret").display())).await);
+        // Nor another program's temp file.
+        std::fs::write(root.join("temp"), "x").unwrap();
+        assert!(!sh(&sandbox, &format!("cat {}", root.join("temp").display())).await);
         // Linux succeeds into its private /tmp; either way nothing reaches the host.
         let outside = root.join("outside");
         sh(&sandbox, &format!("touch {}", outside.display())).await;
@@ -236,8 +280,14 @@ mod tests {
         let docker = "curl -sf --max-time 2 --unix-socket /var/run/docker.sock http://d/_ping";
         assert!(!sh(&sandbox, docker).await);
         #[cfg(target_os = "macos")]
-        // Keychain services are closed (outside, this lists the System keychain).
-        assert!(!sh(&sandbox, "security list-keychains").await);
+        {
+            // Keychain services are closed (outside, this lists the System keychain).
+            assert!(!sh(&sandbox, "security list-keychains").await);
+            // Someone else's terminal can't be opened, its own can.
+            let (_master, terminal) = terminal();
+            assert!(!sh(&sandbox, &format!("exec 3<{terminal}")).await);
+            assert!(sh(&sandbox, "script -q /dev/null test -t 0 </dev/null").await);
+        }
         assert!(
             sh(
                 &sandbox,

@@ -46,8 +46,13 @@ Worth knowing before you run it:
 
 - **The model can read the whole checkout**, including files like `.env`, and what
   it reads goes to OpenAI.
-- **On macOS, files outside your home folder stay readable**, such as `/tmp` and
-  other volumes. On Linux only `/usr`, `/etc` and the system libraries are.
+- **On macOS, system files and Homebrew stay readable.** Other users' folders,
+  temp files and other volumes are hidden. On Linux only `/usr`, `/etc` and the
+  system libraries are readable.
+- **On macOS, a background process can outlive the run.** It stays in the sandbox,
+  but can still change the checkout.
+- **Be careful with Git repositories the model creates.** Their hooks and config run
+  when you use Git inside them.
 - **Changes land directly in your checkout.** Commit first, and read the diff
   before you run the code yourself.
 - **Cargo is offline and starts with an empty cache.** Projects with dependencies

@@ -31,3 +31,4 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["form", "json"] }
 jsonwebtoken = { version = "11", default-features = false, features = ["use_pem"] }
+libc = "0.2"
