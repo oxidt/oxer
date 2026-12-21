@@ -37,8 +37,9 @@ pub trait Reporter: Sync {
 const INSTRUCTIONS: &str = "Complete the task in the checkout. Use bash to inspect, edit and test. \
     Each command starts in the checkout in a fresh offline sandbox. Files in the checkout \
     and HOME persist. Jobs that yield keep running. Read or stop every job before finishing. \
-    To shorten context, pass a summary of earlier work with a command. End with a short report \
-    of changes and verification.";
+    To shorten context, pass a summary of earlier work with a command. Unless the task asks for \
+    it, never weaken, skip or remove a test or check to make it pass. End with a short report of \
+    changes and verification, and say what is still open and why.";
 
 fn tool() -> Value {
     json!({
