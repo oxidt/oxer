@@ -3,7 +3,7 @@ use crate::output::Capture;
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,7 +37,9 @@ pub trait Reporter: Sync {
 const INSTRUCTIONS: &str = "Complete the task in the checkout. Use bash to inspect, edit and test. \
     Each command starts in the checkout in a fresh offline sandbox. Files in the checkout \
     and HOME persist. Jobs that yield keep running. Read or stop every job before finishing. \
-    To shorten context, pass a summary of earlier work with a command. Unless the task asks for \
+    To shorten context, pass a summary of earlier work with a command. Results end with the model \
+    calls, input tokens and time used so far. The run ends without a report if the calls run out, \
+    so finish before that. Unless the task asks for \
     it, never weaken, skip or remove a test or check to make it pass. End with a short report of \
     changes and verification, and say what is still open and why.";
 
@@ -82,11 +84,12 @@ pub async fn run(
     };
     let mut history = vec![json!({"role":"user","content":prompt})];
     let session = uuid::Uuid::new_v4().to_string();
-    for _ in 0..crate::MAX_CALLS {
+    let start = Instant::now();
+    for n in 1..=crate::MAX_CALLS {
         let body = json!({
             "model":model.name, "store":false, "instructions":INSTRUCTIONS,
             "input":history, "tools":[tool()], "include":["reasoning.encrypted_content"],
-            "reasoning":{"effort":"high"}
+            "reasoning":{"effort":model.effort}
         });
         let mut reply = call(model, report, &body, &session).await?;
         let u = &reply["usage"];
@@ -170,6 +173,10 @@ pub async fn run(
             }
             results.push(json!({"role":"developer","content":format!("Collect or stop outstanding jobs {:?} before finishing.",shell.jobs.keys())}));
         }
+        // Added to a result, so earlier turns stay in the prompt cache.
+        if let Some(Value::String(out)) = results.last_mut().and_then(|r| r.get_mut("output")) {
+            out.push_str(&status(n, usage.input_tokens, start.elapsed()));
+        }
         if let Some(text) = summary {
             history.truncate(1);
             history.push(json!({"role":"assistant","content":text}));
@@ -182,6 +189,18 @@ pub async fn run(
         history.extend(results);
     }
     Err("native agent reached the model call limit".into())
+}
+
+/// What the run has used, for the model to plan around.
+fn status(call: usize, input_tokens: Option<u64>, elapsed: Duration) -> String {
+    let tokens = input_tokens.map_or(String::new(), |n| format!(", {n} input tokens"));
+    let secs = elapsed.as_secs();
+    format!(
+        "\n[model call {call} of {}{tokens}, {}m {}s elapsed]",
+        crate::MAX_CALLS,
+        secs / 60,
+        secs % 60
+    )
 }
 
 /// One model call, tried again when the connection or the server fails.

@@ -23,6 +23,9 @@ is no chat.
 Ubuntu 24.04 and later stop bubblewrap from creating user namespaces by default.
 If `bwrap` fails with a permission error, that is the likely cause.
 
+`OXER_EFFORT` sets the model's reasoning effort, such as `low` or `medium`. The
+default is `high`.
+
 ## Who pays
 
 `oxer login` signs in with ChatGPT, and runs then count towards your plan. It
@@ -61,7 +64,8 @@ Worth knowing before you run it:
 
 macOS uses `sandbox-exec` with the closed-by-default base policy from OpenAI
 Codex. Linux uses bubblewrap with an empty root. A run stops after 100 model
-calls.
+calls. The model sees how many it has used, along with its input tokens and the
+time.
 
 ## Output
 

@@ -14,6 +14,8 @@ enum Auth {
 
 pub struct Model {
     pub name: String,
+    /// Reasoning effort, `high` unless changed.
+    pub effort: String,
     auth: Auth,
     url: String,
     client: reqwest::Client,
@@ -41,6 +43,7 @@ impl Model {
     fn with(name: String, auth: Auth, url: String) -> Result<Self, String> {
         Ok(Self {
             name,
+            effort: "high".into(),
             auth,
             url,
             client: reqwest::Client::builder()

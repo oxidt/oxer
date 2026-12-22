@@ -60,7 +60,7 @@ async fn run() -> Result<(), String> {
         [dir, prompt] => (dir, prompt),
         _ => {
             return Err("usage: oxer <checkout> <prompt> | login | logout  \
-                (env: OXER_MODEL, OPENAI_API_KEY unless signed in)"
+                (env: OXER_MODEL, OXER_EFFORT, OPENAI_API_KEY unless signed in)"
                 .into());
         }
     };
@@ -73,7 +73,7 @@ async fn run() -> Result<(), String> {
         ));
     }
     let name = env("OXER_MODEL")?;
-    let model = if let Ok(key) = env("OPENAI_API_KEY") {
+    let mut model = if let Ok(key) = env("OPENAI_API_KEY") {
         Model::new(name, key, RESPONSES.into())?
     } else if login.signed_in()? {
         eprintln!("oxer: using your ChatGPT plan");
@@ -86,6 +86,9 @@ async fn run() -> Result<(), String> {
     } else {
         return Err("run `oxer login`, or set OPENAI_API_KEY".into());
     };
+    if let Ok(effort) = env("OXER_EFFORT") {
+        model.effort = effort;
+    }
     let sandbox = sandbox::Confined::new(&dir)?;
     let report = Stderr::default();
     let start = Instant::now();
@@ -190,7 +193,9 @@ mod tests {
             let n = asked.fetch_add(1, Ordering::Relaxed);
             async move { Ok(format!("t{n}")) }
         };
-        let model = Model::plan("m".into(), token, url).unwrap();
+        let mut model = Model::plan("m".into(), token, url).unwrap();
+        assert_eq!(model.effort, "high");
+        model.effort = "low".into();
         let report = Stderr::default();
         let answer = oxer::run(&model, &Plain, &report, "task").await;
         assert_eq!(answer.unwrap(), "done");
@@ -209,6 +214,9 @@ mod tests {
         assert_eq!(body["tools"][0]["type"], "namespace");
         assert_eq!(body["tools"][0]["tools"][0]["name"], "bash");
         assert_eq!(body["input"][1]["namespace"], "shell");
-        assert!(body["input"][2]["output"].as_str().unwrap().contains("hi"));
+        assert_eq!(body["reasoning"]["effort"], "low");
+        let output = body["input"][2]["output"].as_str().unwrap();
+        assert!(output.contains("hi"));
+        assert!(output.contains("[model call 1 of 100, 5 input tokens, 0m "));
     }
 }
