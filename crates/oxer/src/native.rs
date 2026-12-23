@@ -38,7 +38,7 @@ const INSTRUCTIONS: &str = "Complete the task in the checkout. Use bash to inspe
     Each command starts in the checkout in a fresh offline sandbox. Files in the checkout \
     and HOME persist. Jobs that yield keep running. Read or stop every job before finishing. \
     To shorten context, pass a summary of earlier work with a command. Results end with the model \
-    calls, input tokens and time used so far. The run ends without a report if the calls run out, \
+    calls and time used so far, and the size of your context at the last call. The run ends without a report if the calls run out, \
     so finish before that. Unless the task asks for \
     it, never weaken, skip or remove a test or check to make it pass. End with a short report of \
     changes and verification, and say what is still open and why.";
@@ -173,9 +173,16 @@ pub async fn run(
             }
             results.push(json!({"role":"developer","content":format!("Collect or stop outstanding jobs {:?} before finishing.",shell.jobs.keys())}));
         }
-        // Added to a result, so earlier turns stay in the prompt cache.
-        if let Some(Value::String(out)) = results.last_mut().and_then(|r| r.get_mut("output")) {
-            out.push_str(&status(n, usage.input_tokens, start.elapsed()));
+        // Added to a result or the reminder, so earlier turns stay in the prompt cache.
+        if let Some(Value::String(text)) = results.last_mut().and_then(|r| {
+            let key = if r["output"].is_string() {
+                "output"
+            } else {
+                "content"
+            };
+            r.get_mut(key)
+        }) {
+            text.push_str(&status(n, usage.input_tokens, start.elapsed()));
         }
         if let Some(text) = summary {
             history.truncate(1);
@@ -193,7 +200,7 @@ pub async fn run(
 
 /// What the run has used, for the model to plan around.
 fn status(call: usize, input_tokens: Option<u64>, elapsed: Duration) -> String {
-    let tokens = input_tokens.map_or(String::new(), |n| format!(", {n} input tokens"));
+    let tokens = input_tokens.map_or(String::new(), |n| format!(", context {n} tokens"));
     let secs = elapsed.as_secs();
     format!(
         "\n[model call {call} of {}{tokens}, {}m {}s elapsed]",

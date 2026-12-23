@@ -217,6 +217,41 @@ mod tests {
         assert_eq!(body["reasoning"]["effort"], "low");
         let output = body["input"][2]["output"].as_str().unwrap();
         assert!(output.contains("hi"));
-        assert!(output.contains("[model call 1 of 100, 5 input tokens, 0m "));
+        assert!(output.contains("[model call 1 of 100, context 5 tokens, 0m "));
+    }
+
+    #[tokio::test]
+    async fn a_reminder_about_open_jobs_shows_the_calls_used() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen = calls.clone();
+        let reply = move |Json(body): Json<Value>| async move {
+            let mut calls = seen.lock().unwrap();
+            calls.push(body);
+            let bash = |args: Value| {
+                json!({"type":"function_call","call_id":"c","name":"bash",
+                    "arguments":args.to_string()})
+            };
+            let item = match calls.len() {
+                1 => bash(json!({"command":"exec sleep 30","yield_ms":0})),
+                3 => bash(json!({"job":1,"stop":true})),
+                _ => json!({"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"done"}]}),
+            };
+            Json(json!({"status":"completed","output":[item]}))
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/responses", listener.local_addr().unwrap());
+        let app = axum::Router::new().route("/responses", post(reply));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let model = Model::new("m".into(), "k".into(), url).unwrap();
+        let answer = oxer::run(&model, &Plain, &Stderr::default(), "task").await;
+        assert_eq!(answer.unwrap(), "done");
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        let reminder = calls[2]["input"].as_array().unwrap().last().unwrap();
+        let text = reminder["content"].as_str().unwrap();
+        assert!(text.contains("outstanding jobs") && text.contains("[model call 2 of 100, 0m "));
     }
 }

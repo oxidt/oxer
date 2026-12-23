@@ -64,8 +64,8 @@ Worth knowing before you run it:
 
 macOS uses `sandbox-exec` with the closed-by-default base policy from OpenAI
 Codex. Linux uses bubblewrap with an empty root. A run stops after 100 model
-calls. The model sees how many it has used, along with its input tokens and the
-time.
+calls. The model sees how many it has used, along with the size of its context
+and the time.
 
 ## Output
 
