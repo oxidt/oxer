@@ -1,0 +1,1 @@
+Implement the Pebble language described in SPEC.md, in this crate and without dependencies. `run` in src/lib.rs is the entry point; keep its signature. Follow the specification exactly, including error messages and line numbers. Split the code into sensible modules and add tests.

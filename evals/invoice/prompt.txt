@@ -1,0 +1,1 @@
+Customers report two problems: invoice totals are sometimes a cent or more off, and small amounts are printed wrong, such as 5.5 instead of 5.05. README.md has the rules an invoice follows. Find and fix every cause.

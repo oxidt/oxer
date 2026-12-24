@@ -1,0 +1,10 @@
+Add `pub fn wrap(text: &str, width: usize) -> Vec<String>` to src/lib.rs. It breaks text into lines of at most `width` characters:
+
+- Words are separated by any whitespace. Words on one line are joined by a single space.
+- Each line takes as many words as fit.
+- Width counts characters (`char`), not bytes.
+- A word longer than `width` starts on a new line and is cut into pieces of `width` characters. The next word may follow the last piece on the same line if it fits.
+- No line is empty. A text without words gives no lines.
+- `width` is at least 1; you do not have to handle 0.
+
+Add tests for it.

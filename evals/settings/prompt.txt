@@ -1,0 +1,18 @@
+Bad settings crash the program. Make `load` return `Result<Settings, Error>` and never panic. Export this from the crate:
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    /// A line, counted from 1, that is not empty, a comment or `key = value`.
+    BadLine(usize),
+    /// A required key is not there.
+    Missing(String),
+    /// A value has the wrong form.
+    BadValue { key: String, value: String },
+}
+
+- Bad lines are reported first, starting at the top. A line with an empty key is bad; an empty value is allowed.
+- Then the settings are read in the order of the fields of `Settings`, and the first problem is returned.
+- `Error` implements `std::error::Error`. Its messages are `line 3 is not "key = value"`, `port is missing` and `port has a bad value: "abc"`.
+- The program prints the message to stderr, prefixed with `settings: `, and exits with code 1. A settings file it cannot read is handled the same way, with a message of your choice.
+
+Valid settings must keep working as they do now.

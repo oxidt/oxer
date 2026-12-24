@@ -1,0 +1,1 @@
+`count_overlaps` takes minutes for 200,000 intervals. Make it finish within a second, also in a debug build, without changing any result.
