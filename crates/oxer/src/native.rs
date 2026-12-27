@@ -1,4 +1,5 @@
 //! Small, stateless Responses loop. Only the shell enters the sandbox.
+use crate::model::Retry;
 use crate::output::Capture;
 use std::collections::{HashMap, VecDeque};
 use std::process::Stdio;
@@ -210,7 +211,11 @@ fn status(call: usize, input_tokens: Option<u64>, elapsed: Duration) -> String {
     )
 }
 
-/// One model call, tried again when the connection or the server fails.
+/// The longest wait for a rate limit, in seconds.
+const MAX_WAIT: u64 = 120;
+
+/// One model call, tried again when the connection or the server fails, or when
+/// a rate limit passes soon.
 async fn call(
     model: &Model,
     report: &impl Reporter,
@@ -218,6 +223,8 @@ async fn call(
     session: &str,
 ) -> Result<Value, String> {
     let mut waits = [1, 5].into_iter();
+    // Limits count per minute, so these add up to more than one.
+    let mut limited = [2, 10, 30, 60].into_iter();
     loop {
         let failure = match model.call(body, session).await {
             Ok(reply) => return Ok(reply),
@@ -226,11 +233,17 @@ async fn call(
         if failure.unauthorized {
             report.unauthorized();
         }
-        let Some(wait) = waits.next().filter(|_| failure.retry) else {
+        let wait = match failure.retry {
+            Retry::Never => None,
+            Retry::Soon => waits.next(),
+            Retry::Limited(after) if after > MAX_WAIT => None,
+            Retry::Limited(after) => limited.next().map(|wait| after.max(wait)),
+        };
+        let Some(wait) = wait else {
             return Err(failure.message);
         };
         report
-            .log(&[format!("{}; trying again", failure.message)])
+            .log(&[format!("{}; trying again in {wait} s", failure.message)])
             .await;
         tokio::time::sleep(Duration::from_secs(wait)).await;
     }

@@ -142,7 +142,7 @@ fn env(name: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderMap;
+    use axum::http::{HeaderMap, StatusCode};
     use axum::{Json, routing::post};
     use serde_json::Value;
 
@@ -218,6 +218,48 @@ mod tests {
         let output = body["input"][2]["output"].as_str().unwrap();
         assert!(output.contains("hi"));
         assert!(output.contains("[model call 1 of 100, context 5 tokens, 0m "));
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_is_waited_out_unless_it_lasts() {
+        // The code and Retry-After of a 429, then how many calls a run makes.
+        for (code, after, expected) in [
+            ("rate_limit_exceeded", "3", 2),
+            ("rate_limit_exceeded", "3600", 1),
+            ("insufficient_quota", "3", 1),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let reply = move || async move {
+                if seen.fetch_add(1, Ordering::Relaxed) == 0 {
+                    let error = Json(json!({"error":{"code":code}}));
+                    return Err((
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [("retry-after", after)],
+                        error,
+                    ));
+                }
+                Ok(Json(
+                    json!({"status":"completed","output":[{"type":"message",
+                    "content":[{"type":"output_text","text":"done"}]}]}),
+                ))
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/responses", listener.local_addr().unwrap());
+            let app = axum::Router::new().route("/responses", post(reply));
+            tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let model = Model::new("m".into(), "k".into(), url).unwrap();
+            let start = Instant::now();
+            let answer = oxer::run(&model, &Plain, &Stderr::default(), "task").await;
+            assert_eq!(calls.load(Ordering::Relaxed), expected);
+            if expected == 2 {
+                assert_eq!(answer.unwrap(), "done");
+                assert!(start.elapsed().as_secs() >= 3);
+            } else {
+                assert!(answer.unwrap_err().contains(code));
+            }
+        }
     }
 
     #[tokio::test]

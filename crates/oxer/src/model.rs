@@ -86,11 +86,20 @@ impl Model {
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {
+            let after = response.headers().get("retry-after");
+            let after = after.and_then(|v| v.to_str().ok()?.parse().ok());
             let body = response.json().await.unwrap_or_default();
+            let reason = reason(&body);
             return Err(Failure {
-                message: format!("Responses API returned {status}{}", reason(&body)),
+                retry: if status.is_server_error() {
+                    Retry::Soon
+                } else if reason == RATE_LIMITED {
+                    Retry::Limited(after.unwrap_or(0))
+                } else {
+                    Retry::Never
+                },
+                message: format!("Responses API returned {status}{reason}"),
                 unauthorized: status == 401,
-                retry: status.is_server_error(),
             });
         }
         match self.auth {
@@ -100,13 +109,25 @@ impl Model {
     }
 }
 
+/// The `reason` for too many calls or tokens in a short time. A used-up quota or
+/// plan has another one, and waiting does not help there.
+const RATE_LIMITED: &str = " (rate_limit_exceeded)";
+
+/// Whether the same call may work later.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Retry {
+    Never,
+    Soon,
+    /// Once the rate limit allows it, after at least this many seconds.
+    Limited(u64),
+}
+
 /// Why a call gave no response.
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub message: String,
     pub unauthorized: bool,
-    /// The same call may work in a moment.
-    pub retry: bool,
+    pub retry: Retry,
 }
 
 impl Failure {
@@ -114,13 +135,13 @@ impl Failure {
         Self {
             message,
             unauthorized: false,
-            retry: false,
+            retry: Retry::Never,
         }
     }
 
     fn passing(message: String) -> Self {
         Self {
-            retry: true,
+            retry: Retry::Soon,
             ..Self::lasting(message)
         }
     }
@@ -130,7 +151,11 @@ impl From<reqwest::Error> for Failure {
     fn from(e: reqwest::Error) -> Self {
         Self {
             // A call that ran out of time already took ten minutes.
-            retry: !e.is_timeout(),
+            retry: if e.is_timeout() {
+                Retry::Never
+            } else {
+                Retry::Soon
+            },
             ..Self::lasting(e.to_string())
         }
     }
@@ -163,11 +188,13 @@ fn finished(stream: &str) -> Result<Value, Failure> {
 
 fn failed(event: &Value) -> Failure {
     let reason = reason(event);
-    let message = format!("response failed{reason}");
-    if reason == " (server_error)" {
-        Failure::passing(message)
-    } else {
-        Failure::lasting(message)
+    Failure {
+        retry: match &*reason {
+            " (server_error)" => Retry::Soon,
+            RATE_LIMITED => Retry::Limited(0),
+            _ => Retry::Never,
+        },
+        ..Failure::lasting(format!("response failed{reason}"))
     }
 }
 
@@ -194,11 +221,14 @@ mod tests {
         assert_eq!(response["output"], json!([{"type":"message"}]));
 
         let cut = stream.split("data: {\"type\":\"response.completed").next();
-        assert!(finished(cut.unwrap()).unwrap_err().retry);
+        assert_eq!(finished(cut.unwrap()).unwrap_err().retry, Retry::Soon);
 
         let failed = r#"data: {"type":"response.failed","response":{"error":{"code":"limit"}}}"#;
         let failure = finished(failed).unwrap_err();
         assert_eq!(failure.message, "response failed (limit)");
-        assert!(!failure.retry);
+        assert_eq!(failure.retry, Retry::Never);
+
+        let limited = failed.replace("limit", "rate_limit_exceeded");
+        assert_eq!(finished(&limited).unwrap_err().retry, Retry::Limited(0));
     }
 }
