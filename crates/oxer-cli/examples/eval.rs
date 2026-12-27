@@ -79,8 +79,8 @@ async fn main() -> Result<(), String> {
     fs::write(results.join("results.jsonl"), lines).map_err(|e| e.to_string())?;
 
     println!(
-        "\n{:<10} {:<16} {:>6} {:>7} {:>6} {:>9} {:>8} {:>6}",
-        "task", "oxer", "passed", "errors", "calls", "input", "output", "secs"
+        "\n{:<10} {:<16} {:>6} {:>7} {:>6} {:>9} {:>9} {:>8} {:>6}",
+        "task", "oxer", "passed", "errors", "calls", "input", "cached", "output", "secs"
     );
     for task in tasks.iter().map(String::as_str).chain(["all"]) {
         for binary in &binaries {
@@ -113,11 +113,12 @@ fn summary(rows: &[Value], task: &str, oxer: &str) {
         }
     };
     println!(
-        "{task:<10} {oxer:<16} {:>6} {:>7} {:>6} {:>9} {:>8} {:>6}",
+        "{task:<10} {oxer:<16} {:>6} {:>7} {:>6} {:>9} {:>9} {:>8} {:>6}",
         format!("{passed}/{}", valid.len()),
         rows.len() - valid.len(),
         median("model_calls"),
         median("input_tokens"),
+        median("cached_input_tokens"),
         median("output_tokens"),
         median("wall_secs"),
     );

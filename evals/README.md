@@ -16,6 +16,22 @@ It prints one JSON line per run and a table at the end. Logs, answers and diffs 
 apart, not as failures. Results vary from run to run, so do not read much into a
 difference of one.
 
+## When to change a default
+
+Defaults are what every run gets: the instructions, the tool description, the output
+limits, the effort. Change one only if the evals show that oxer then passes more often or
+uses fewer tokens, and is worse on neither. Bug fixes do not need this.
+
+- Run all tasks with `--runs 3` or more, and compare tokens task by task.
+- If the difference is small, repeat the comparison. To see how much results vary by
+  themselves, compare two copies of the same binary.
+- `cached` is the part of `input` that came from the prompt cache, which is cheaper. A
+  change that lowers `input` but loses the cache can still cost more.
+- If there is no clear difference, leave the default as it is.
+- Put the `all` lines of the table and the model's name in the commit message.
+
+## Tasks
+
 | Task | What it asks for |
 |---|---|
 | `duration` | Fix a failing test, and the rest of what the documentation promises |
