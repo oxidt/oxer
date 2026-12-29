@@ -1,4 +1,5 @@
-//! `oxer <checkout> <prompt>`: run the native agent loop on a checkout.
+//! `oxer [--check <command>] <checkout> <prompt>`: run the native agent loop on
+//! a checkout. With a check, the run succeeds only once that command does.
 //! Progress goes to stderr, then one JSON line with the run's cost and time;
 //! the final answer goes to stdout.
 //!
@@ -54,16 +55,22 @@ const RESPONSES: &str = "https://api.openai.com/v1/responses";
 async fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let login = login::Login::new()?;
-    let (dir, prompt) = match args.as_slice() {
+    let (dir, prompt, check) = match args.as_slice() {
         [command] if command == "login" => return sign_in(&login).await,
         [command] if command == "logout" => return login.logout().await,
-        [dir, prompt] => (dir, prompt),
+        [flag, check, dir, prompt] if flag == "--check" => (dir, prompt, Some(check.as_str())),
+        [dir, prompt] => (dir, prompt, None),
         _ => {
-            return Err("usage: oxer <checkout> <prompt> | login | logout  \
+            return Err(
+                "usage: oxer [--check <command>] <checkout> <prompt> | login | logout  \
                 (env: OXER_MODEL, OXER_EFFORT, OPENAI_API_KEY unless signed in)"
-                .into());
+                    .into(),
+            );
         }
     };
+    if check.is_some_and(|c| c.trim().is_empty()) {
+        return Err("--check needs a command".into());
+    }
     let dir = std::fs::canonicalize(dir).map_err(|e| format!("{dir}: {e}"))?;
     // The model's commands can read the whole checkout.
     if login.signed_in()? && std::fs::canonicalize(login.dir()).is_ok_and(|d| d.starts_with(&dir)) {
@@ -92,7 +99,8 @@ async fn run() -> Result<(), String> {
     let sandbox = sandbox::Confined::new(&dir)?;
     let report = Stderr::default();
     let start = Instant::now();
-    let result = oxer::run(&model, &sandbox, &report, &oxer::task_prompt(prompt)).await;
+    let prompt = oxer::task_prompt(prompt);
+    let result = oxer::run(&model, &sandbox, &report, &prompt, check).await;
     let usage = report.usage.lock().unwrap().clone();
     eprintln!(
         "{}",
@@ -197,7 +205,7 @@ mod tests {
         assert_eq!(model.effort, "high");
         model.effort = "low".into();
         let report = Stderr::default();
-        let answer = oxer::run(&model, &Plain, &report, "task").await;
+        let answer = oxer::run(&model, &Plain, &report, "task", None).await;
         assert_eq!(answer.unwrap(), "done");
         assert_eq!(report.usage.lock().unwrap().input_tokens, Some(10));
 
@@ -251,7 +259,7 @@ mod tests {
 
             let model = Model::new("m".into(), "k".into(), url).unwrap();
             let start = Instant::now();
-            let answer = oxer::run(&model, &Plain, &Stderr::default(), "task").await;
+            let answer = oxer::run(&model, &Plain, &Stderr::default(), "task", None).await;
             assert_eq!(calls.load(Ordering::Relaxed), expected);
             if expected == 2 {
                 assert_eq!(answer.unwrap(), "done");
@@ -287,7 +295,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await });
 
         let model = Model::new("m".into(), "k".into(), url).unwrap();
-        let answer = oxer::run(&model, &Plain, &Stderr::default(), "task").await;
+        let answer = oxer::run(&model, &Plain, &Stderr::default(), "task", None).await;
         assert_eq!(answer.unwrap(), "done");
 
         let calls = calls.lock().unwrap();
@@ -295,5 +303,59 @@ mod tests {
         let reminder = calls[2]["input"].as_array().unwrap().last().unwrap();
         let text = reminder["content"].as_str().unwrap();
         assert!(text.contains("outstanding jobs") && text.contains("[model call 2 of 100, 0m "));
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_goes_back_to_the_model_until_it_passes() {
+        // The file the check wants appears on the given answer, or never.
+        for (fixed_on, expected) in [(Some(2), 2), (None, 4)] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("fixed");
+            let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let (seen, made) = (calls.clone(), file.clone());
+            let reply = move |Json(body): Json<Value>| async move {
+                let mut calls = seen.lock().unwrap();
+                calls.push(body);
+                if Some(calls.len()) == fixed_on {
+                    std::fs::write(&made, "").unwrap();
+                }
+                Json(
+                    json!({"status":"completed","output":[{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":format!("answer {}", calls.len())}]}]}),
+                )
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/responses", listener.local_addr().unwrap());
+            let app = axum::Router::new().route("/responses", post(reply));
+            tokio::spawn(async move { axum::serve(listener, app).await });
+
+            let model = Model::new("m".into(), "k".into(), url).unwrap();
+            let check = format!("echo looking; test -e '{}'", file.display());
+            let answer = oxer::run(&model, &Plain, &Stderr::default(), "task", Some(&check)).await;
+
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls.len(), expected);
+            let first = calls[0]["input"][0]["content"].as_str().unwrap();
+            assert!(first.starts_with("task") && first.ends_with(&check));
+            let sent = calls[1]["input"].as_array().unwrap();
+            let [.., output, note] = sent.as_slice() else {
+                panic!("{sent:?}")
+            };
+            assert_eq!(
+                (&output["role"], &note["role"]),
+                (&json!("user"), &json!("developer"))
+            );
+            assert!(output["content"].as_str().unwrap().contains("looking"));
+            assert!(
+                note["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("The check failed")
+            );
+            match fixed_on {
+                Some(_) => assert_eq!(answer.unwrap(), "answer 2"),
+                None => assert!(answer.unwrap_err().contains("still fails after 3 fixes")),
+            }
+        }
     }
 }
