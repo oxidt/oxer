@@ -53,6 +53,14 @@ pub async fn stop(child: &mut Child, confined: bool) -> std::io::Result<()> {
     child.kill().await
 }
 
+/// Kill what a command left running after it ended. `pid` was its process group.
+pub(crate) fn kill_leftovers(pid: Option<u32>) {
+    #[cfg(unix)]
+    if let Some(pid) = pid {
+        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+    }
+}
+
 #[cfg(unix)]
 fn group_alive(group: i32) -> bool {
     (unsafe { libc::kill(-group, 0) == 0 })

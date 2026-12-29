@@ -26,6 +26,17 @@ If `bwrap` fails with a permission error, that is the likely cause.
 `OXER_EFFORT` sets the model's reasoning effort, such as `low` or `medium`. The
 default is `high`.
 
+### Check the result
+
+```sh
+oxer --check "cargo test" path/to/checkout "Fix the failing test in src/parse.rs"
+```
+
+oxer runs the check in the sandbox each time the model says it is done. If it fails,
+the output goes back to the model, up to three times. If it still fails after that, the
+run fails. A check is stopped after ten minutes and counts as failed. The model can edit the tests a
+check runs, so read the diff all the same.
+
 ## Who pays
 
 `oxer login` signs in with ChatGPT, and runs then count towards your plan. It
